@@ -9,7 +9,7 @@
 ## 快速开始
 
 ```bash
-git clone https://github.com/iuuuuuuuuuu/mihomo-rule-studio.git mihomo-rule-studio
+git clone https://github.com/iuuuuuuuu/mihomo-rule-studio.git mihomo-rule-studio
 cd mihomo-rule-studio
 cp .env.example .env
 # 编辑 .env：至少把 PANEL_TOKEN 换成一串随机值

@@ -1,6 +1,6 @@
 [Unit]
 Description=mihomo 分流规则配置台 (rule-ui)
-Documentation=https://github.com/iuuuuuuuuuu/mihomo-rule-studio
+Documentation=https://github.com/iuuuuuuuu/mihomo-rule-studio
 After=network-online.target docker.service
 Wants=network-online.target
 Requires=docker.service
