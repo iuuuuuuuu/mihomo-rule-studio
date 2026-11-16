@@ -1,0 +1,40 @@
+[Unit]
+Description=mihomo 分流规则配置台 (rule-ui)
+Documentation=https://github.com/your-name/mihomo-rule-studio
+After=network-online.target docker.service
+Wants=network-online.target
+Requires=docker.service
+# 崩溃重试策略必须写在 [Unit] 段，写进 [Service] 会被 systemd 静默忽略
+StartLimitIntervalSec=0
+StartLimitBurst=0
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/opt/rule-ui
+Environment=PANEL_BASE=http://127.0.0.1:8080
+Environment=CLASH_BASE=http://127.0.0.1:9090
+# 必填：与 mihomo 面板的密钥保持一致
+Environment=PANEL_TOKEN=change-me
+Environment=PORT=8081
+Environment=RULE_UI_STATE=/opt/rule-ui/profile_id.txt
+ExecStart=/usr/bin/python3 /opt/rule-ui/server.py
+
+Restart=always
+RestartSec=3
+
+# 1) 清掉手动启动的残留实例，按端口判断而不是按命令行匹配
+ExecStartPre=-/bin/bash -c 'for i in 1 2 3; do p=$(ss -ltnpH "sport = :8081" 2>/dev/null | grep -oP "pid=\\K[0-9]+" | head -1); [ -z "$p" ] && exit 0; kill -9 "$p" 2>/dev/null; sleep 1; done; exit 0'
+
+# 2) 等 mihomo 控制接口可用（最多 60 秒），超时也继续启动
+ExecStartPre=-/bin/bash -c 'for i in $(seq 1 60); do curl -s -o /dev/null -m 1 http://127.0.0.1:9090/version && exit 0; sleep 1; done; exit 0'
+
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=rule-ui
+
+KillSignal=SIGTERM
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

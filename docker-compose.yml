@@ -1,0 +1,69 @@
+# ============================================================
+# mihomo + rule-ui 一体部署
+#
+#   1. cp .env.example .env 然后按提示填
+#   2. docker compose up -d
+#   3. 浏览器打开 http://<你的机器IP>:8080  → 在面板里导入 config/template.yaml → 激活
+#   4. 浏览器打开 http://<你的机器IP>:8081  → 分流规则配置台
+# ============================================================
+name: mihomo-stack
+
+services:
+  # mihomo 内核 + metacubexd 网页面板（同镜像内）
+  mihomo:
+    image: ghcr.io/metacubex/metacubexd-server:latest
+    container_name: mihomo
+    restart: unless-stopped
+    ports:
+      - "${PANEL_PORT:-8080}:8080"        # 面板 UI
+      - "${API_PORT:-9090}:9090"          # Clash API（浏览器要直连，不能只给 127.0.0.1）
+      - "127.0.0.1:${MIXED_PORT:-7890}:7890"   # 本机代理口
+      - "172.17.0.1:${MIXED_PORT:-7890}:7890"  # 给其它容器用的代理口
+    environment:
+      # 这两个必须完全相同，否则面板会 401 Unauthorized
+      CONTROL_TOKEN: ${PANEL_TOKEN:?请在 .env 里设置 PANEL_TOKEN}
+      CLASH_SECRET: ${PANEL_TOKEN}
+      CONTROL_PORT: "8080"
+      CLASH_API_PORT: "9090"
+      MIXED_PORT: "7890"
+      # 浏览器默认连接的 API 地址。留空则跟随当前访问地址推导；
+      # 填错（比如填 127.0.0.1）会让面板报「后端无法连接」
+      DEFAULT_BACKEND_URL: ${PANEL_BACKEND_URL:-}
+      # 浏览器从 8080 页面访问 9090 属跨域，必须放行
+      CLASH_API_CORS: "true"
+      TZ: ${TZ:-Asia/Shanghai}
+      # 显式清空代理变量：避免从外部 shell 继承到失效代理
+      HTTP_PROXY: ""
+      HTTPS_PROXY: ""
+      http_proxy: ""
+      https_proxy: ""
+      NO_PROXY: "localhost,127.0.0.1,::1,.local"
+      no_proxy: "localhost,127.0.0.1,::1,.local"
+    volumes:
+      - ./mxd-data:/data
+
+  # 分流规则配置台（本项目自研）
+  rule-ui:
+    build: ./rule-ui
+    container_name: rule-ui
+    restart: unless-stopped
+    depends_on:
+      - mihomo
+    ports:
+      - "${RULE_UI_PORT:-8081}:8081"
+    environment:
+      PANEL_BASE: http://mihomo:8080
+      CLASH_BASE: http://mihomo:9090
+      PANEL_TOKEN: ${PANEL_TOKEN:?请在 .env 里设置 PANEL_TOKEN}
+      PORT: "8081"
+      RULE_UI_STATE: /data/profile_id.txt
+      PROBE_URL: ${PROBE_URL:-http://www.gstatic.com/generate_204}
+      TZ: ${TZ:-Asia/Shanghai}
+    volumes:
+      - ./rule-ui-data:/data
+
+# 网络固定叫 proxy_default：其它容器想用这个代理时，
+# 在它们的 compose 里加 networks: [default, proxy_default] 并把 proxy_default 声明为 external 即可
+networks:
+  default:
+    name: proxy_default

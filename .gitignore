@@ -1,0 +1,16 @@
+# 运行时数据（含订阅链接、节点信息，绝不能提交）
+mxd-data/
+rule-ui-data/
+profile_id.txt
+
+# 本地配置
+.env
+*.local.yaml
+
+# Python
+__pycache__/
+*.pyc
+
+# 编辑器
+.vscode/
+.idea/

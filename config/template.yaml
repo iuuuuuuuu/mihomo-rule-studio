@@ -1,0 +1,433 @@
+# ============================================================
+# mihomo 主配置模板 —— 付费优先 + 按国家分流
+#
+#   1. 把下面 proxy-providers 里的订阅链接换成你自己的
+#   2. 把 secret 改成随机串（要和 .env 里的 PANEL_TOKEN 一致）
+#   3. 把 external-controller-cors 里的地址换成你访问面板用的地址
+#   4. 在 metacubexd 面板里导入本文件 → 点「激活」
+#
+# 规则集来自 blackmatrix7/ios_rule_script（公开仓库，远程引用，不打包）
+# ============================================================
+
+mixed-port: 7890
+allow-lan: true
+bind-address: '*'
+external-controller: 0.0.0.0:9090
+# 面板/内核密钥：改成随机串，且与 .env 的 PANEL_TOKEN 保持一致
+secret: "change-me-please"
+mode: rule
+log-level: info
+ipv6: false
+unified-delay: true
+tcp-concurrent: true
+global-client-fingerprint: chrome
+
+profile:
+  store-selected: true
+  store-fake-ip: true
+
+external-controller-cors:
+  allow-private-network: true
+  allow-origins:
+    # 浏览器访问面板用的地址，端口是面板端口（默认 8080）
+    # 换了访问地址（IP 变化 / 反代域名）必须同步改这里，否则面板报「后端无法连接」
+    - http://YOUR_LAN_IP:8080
+    - http://localhost:8080
+    - http://127.0.0.1:8080
+
+sniffer:
+  enable: true
+  force-dns-mapping: true
+  parse-pure-ip: true
+  override-destination: true
+  sniff:
+    HTTP:
+      ports: [80, 8080-8880]
+      override-destination: true
+    TLS:
+      ports: [443, 8443]
+    QUIC:
+      ports: [443, 8443]
+
+dns:
+  enable: true
+  ipv6: false
+  listen: 0.0.0.0:1053
+  enhanced-mode: fake-ip
+  fake-ip-range: 198.18.0.1/16
+  default-nameserver: [223.5.5.5, 119.29.29.29]
+  nameserver: ['https://dns.alidns.com/dns-query', 'https://doh.pub/dns-query']
+  proxy-server-nameserver: [223.5.5.5, 119.29.29.29]
+  fallback: ['https://cloudflare-dns.com/dns-query', 'https://dns.google/dns-query']
+  fallback-filter:
+    geoip: true
+    geoip-code: CN
+
+# ============================================================
+# 订阅来源：interval 3600 = 每 1 小时自动更新
+# exclude-filter 用于剔除订阅里的「剩余流量」「套餐到期」等非节点条目
+# ============================================================
+proxy-providers:
+  airport1:
+    type: http
+    url: https://your-airport-1.example.com/sub
+    interval: 3600
+    path: ./providers/airport1.yaml
+    exclude-filter: "剩余|距离|套餐|到期|建议|官网|流量|重置|群组|公告|通知|订阅"
+    health-check: {enable: true, url: http://www.gstatic.com/generate_204, interval: 300, lazy: true}
+  airport2:
+    type: http
+    url: https://your-airport-2.example.com/sub
+    interval: 3600
+    path: ./providers/airport2.yaml
+    exclude-filter: "剩余|距离|套餐|到期|建议|官网|流量|重置|群组|公告|通知|订阅"
+    health-check: {enable: true, url: http://www.gstatic.com/generate_204, interval: 300, lazy: true}
+  airport3:
+    type: http
+    url: https://your-airport-3.example.com/sub
+    interval: 3600
+    path: ./providers/airport3.yaml
+    exclude-filter: "剩余|距离|套餐|到期|建议|官网|流量|重置|群组|公告|通知|订阅"
+    health-check: {enable: true, url: http://www.gstatic.com/generate_204, interval: 300, lazy: true}
+  airport4:
+    type: http
+    url: https://your-airport-4.example.com/sub
+    interval: 3600
+    path: ./providers/airport4.yaml
+    exclude-filter: "剩余|距离|套餐|到期|建议|官网|流量|重置|群组|公告|通知|订阅"
+    health-check: {enable: true, url: http://www.gstatic.com/generate_204, interval: 300, lazy: true}
+
+# ============================================================
+# 托管规则集（这就是 Bettbox 的「托管规则」）
+# 加新网站分流：这里加一段 -> 下面 rules 加一行 -> 激活
+# ============================================================
+rule-providers:
+  openai:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/openai.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/OpenAI/OpenAI.yaml
+  claude:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/claude.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Claude/Claude.yaml
+  youtube:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/youtube.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/YouTube/YouTube.yaml
+  netflix:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/netflix.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Netflix/Netflix.yaml
+  disney:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/disney.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Disney/Disney.yaml
+  spotify:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/spotify.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Spotify/Spotify.yaml
+  telegram:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/telegram.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Telegram/Telegram.yaml
+  google:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/google.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Google/Google.yaml
+  github:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/github.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/GitHub/GitHub.yaml
+  twitter:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/twitter.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Twitter/Twitter.yaml
+  bilibili:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/bilibili.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/BiliBili/BiliBili.yaml
+  direct:
+    type: http
+    behavior: classical
+    format: yaml
+    interval: 86400
+    path: ./rules/direct.yaml
+    url: https://raw.githubusercontent.com/blackmatrix7/ios_rule_script/master/rule/Clash/Direct/Direct.yaml
+
+# ============================================================
+# 策略组
+# ============================================================
+proxy-groups:
+  # ---------- 总开关 ----------
+  - name: 节点选择
+    type: select
+    proxies:
+      - 付费-自动选择
+      - 付费-故障转移
+      - 全部-自动选择
+      - 免费-自动选择
+      - DIRECT
+
+  # ---------- 按付费/来源 ----------
+  - name: 付费-自动选择
+    type: url-test
+    use: [airport1, airport2, airport4]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 付费-故障转移
+    type: fallback
+    use: [airport1, airport2, airport4]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+
+  - name: 全部-自动选择
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 免费-自动选择
+    type: url-test
+    use: [airport3]
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  # ---------- 按国家/地区：自动选该地区最快 ----------
+  - name: 美国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇺🇸|美国|US|United States|洛杉矶|圣何塞|西雅图|纽约|达拉斯|芝加哥|硅谷|凤凰城|迈阿密)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 日本-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇯🇵|日本|JP|东京|大阪)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 新加坡-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇸🇬|新加坡|SG)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 香港-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇭🇰|香港|HK|Hong Kong)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 台湾-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇹🇼|台湾|TW|Taiwan)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 英国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇬🇧|英国|UK|Britain|London|伦敦)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 德国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇩🇪|德国|DE|Germany|法兰克福)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 韩国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇰🇷|韩国|KR|Korea|首尔)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 加拿大-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇨🇦|加拿大|Canada|多伦多)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 法国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇫🇷|法国|France|巴黎)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 荷兰-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇳🇱|荷兰|Netherlands|阿姆斯特丹)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 意大利-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇮🇹|意大利|Italy)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  - name: 泰国-最快
+    type: url-test
+    use: [airport1, airport2, airport3, airport4]
+    filter: "(🇹🇭|泰国|Thailand)"
+    url: http://www.gstatic.com/generate_204
+    interval: 300
+    tolerance: 50
+
+  # ---------- 应用分流：每个都能单独指定走哪个国家 ----------
+  - name: AI服务
+    type: select
+    proxies:
+      - 美国-最快
+      - 日本-最快
+      - 新加坡-最快
+      - 英国-最快
+      - 付费-自动选择
+      - 节点选择
+
+  - name: 流媒体
+    type: select
+    proxies:
+      - 美国-最快
+      - 日本-最快
+      - 香港-最快
+      - 新加坡-最快
+      - 台湾-最快
+      - 付费-自动选择
+      - 节点选择
+
+  - name: 电报消息
+    type: select
+    proxies:
+      - 新加坡-最快
+      - 香港-最快
+      - 日本-最快
+      - 付费-自动选择
+      - 节点选择
+
+  - name: 谷歌服务
+    type: select
+    proxies:
+      - 日本-最快
+      - 香港-最快
+      - 新加坡-最快
+      - 美国-最快
+      - 付费-自动选择
+      - 节点选择
+
+  - name: 社交平台
+    type: select
+    proxies:
+      - 美国-最快
+      - 日本-最快
+      - 香港-最快
+      - 新加坡-最快
+      - 付费-自动选择
+      - 节点选择
+
+  - name: 国内直连
+    type: select
+    proxies:
+      - DIRECT
+      - 节点选择
+
+rules:
+  # ============================================================
+  # ★★★ 我的自定义分流（改这里）★★★
+  # 格式：- DOMAIN-SUFFIX,域名,目标
+  # 从上往下匹配，第一条命中就生效（优先级最高）
+  # ============================================================
+  - DOMAIN-SUFFIX,example.com,美国-最快
+  - DOMAIN-SUFFIX,api.example.org,日本-最快
+  # 上面两条改成你自己的域名；本区块由 rule-ui 直接读写，改完点「保存」即可
+  # --- 自定义区块结束 ---
+
+  # ---------- 内网/本地直连 ----------
+  - RULE-SET,direct,国内直连
+  - DOMAIN-SUFFIX,local,国内直连
+  - DOMAIN-SUFFIX,lan,国内直连
+  - IP-CIDR,127.0.0.0/8,国内直连,no-resolve
+  - IP-CIDR,10.0.0.0/8,国内直连,no-resolve
+  - IP-CIDR,172.16.0.0/12,国内直连,no-resolve
+  - IP-CIDR,192.168.0.0/16,国内直连,no-resolve
+  - IP-CIDR,100.64.0.0/10,国内直连,no-resolve
+
+  # ---------- 按应用分流 ----------
+  - RULE-SET,openai,AI服务
+  - RULE-SET,claude,AI服务
+  - RULE-SET,telegram,电报消息
+  - RULE-SET,twitter,社交平台
+  - RULE-SET,youtube,流媒体
+  - RULE-SET,netflix,流媒体
+  - RULE-SET,disney,流媒体
+  - RULE-SET,spotify,流媒体
+  - RULE-SET,google,谷歌服务
+  - RULE-SET,github,社交平台
+  - RULE-SET,bilibili,国内直连
+
+  # ---------- 国内流量直连 ----------
+  - GEOSITE,cn,国内直连
+  - GEOIP,CN,国内直连,no-resolve
+
+  # ---------- 其余走总开关 ----------
+  - MATCH,节点选择
