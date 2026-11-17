@@ -26,11 +26,14 @@ STATE_FILE = os.environ.get(
     "RULE_UI_STATE",
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "profile_id.txt"),
 )
+# 命中记录（上次路线/延迟）的缓存文件
+HITS_FILE = os.environ.get(
+    "RULE_UI_HITS",
+    os.path.join(os.path.dirname(os.path.abspath(__file__)), "hits_cache.json"),
+)
 # 监听地址与端口
 LISTEN_HOST = os.environ.get("LISTEN_HOST", "0.0.0.0")
 PORT = int(os.environ.get("PORT", "8081"))
-# 测速/连通性探测地址
-PROBE_URL = os.environ.get("PROBE_URL", "http://www.gstatic.com/generate_204")
 
 MARK_START = "# ★★★ 我的自定义分流（改这里）★★★"
 MARK_END = "# ---------- 国内流量直连 ----------"
@@ -43,6 +46,12 @@ REGIONS = [
 ]
 OTHERS = ["节点选择", "付费-自动选择", "付费-故障转移", "免费-自动选择", "DIRECT"]
 
+PROBE_URL = "http://www.gstatic.com/generate_204"
+
+# 多国聚合组：自动维护在 proxy-groups 末尾，用注释标记围起来
+MULTI_START = "  # ★ 多国聚合组（配置台自动维护，勿手改）★"
+MULTI_END = "  # ★ 多国聚合组结束 ★"
+GROUP_TYPES = ("url-test", "fallback", "load-balance", "select")
 
 
 def api(method, path, body=None, timeout=90, base=None):
@@ -149,9 +158,115 @@ BASE_RULES = [
 ]
 
 
+def parse_multi(cfg):
+    """解析「多国聚合组」区块 -> [{name,type,proxies}]"""
+    out, inside, cur = [], False, None
+    for ln in cfg.split("\n"):
+        if MULTI_START in ln:
+            inside, cur = True, None
+            continue
+        if inside and MULTI_END in ln:
+            if cur:
+                out.append(cur)
+            inside, cur = False, None
+            continue
+        if not inside:
+            continue
+        s = ln.strip()
+        m = re.match(r"-\s*name:\s*(.+)$", s)
+        if m:
+            if cur:
+                out.append(cur)
+            cur = {"name": m.group(1).strip(), "type": "url-test", "proxies": []}
+            continue
+        if cur is None:
+            continue
+        m = re.match(r"type:\s*(\S+)", s)
+        if m:
+            cur["type"] = m.group(1).strip()
+            continue
+        m = re.match(r"proxies:\s*\[(.*)\]\s*$", s)
+        if m:
+            cur["proxies"] = [x.strip() for x in m.group(1).split(",") if x.strip()]
+    if cur:
+        out.append(cur)
+    return out
+
+
+def strip_multi(cfg):
+    """删掉已有的多国组区块（含标记行）"""
+    inside, out = False, []
+    for ln in cfg.split("\n"):
+        if MULTI_START in ln:
+            inside = True
+            continue
+        if inside:
+            if MULTI_END in ln:
+                inside = False
+            continue
+        out.append(ln)
+    return "\n".join(out)
+
+
+def build_multi(groups):
+    """生成多国组 YAML 块（空则返回空串）"""
+    if not groups:
+        return ""
+    L = [MULTI_START]
+    for g in groups:
+        L.append("  - name: %s" % g["name"])
+        L.append("    type: %s" % g["type"])
+        if g["type"] == "url-test":
+            L.append("    url: http://www.gstatic.com/generate_204")
+            L.append("    interval: 300")
+        elif g["type"] == "fallback":
+            L.append("    url: http://www.gstatic.com/generate_204")
+            L.append("    interval: 300")
+        L.append("    proxies: [%s]" % ", ".join(g["proxies"]))
+    L.append(MULTI_END)
+    return "\n".join(L) + "\n"
+
+
+def auto_group_name(proxies):
+    """按选中国家拼组名，如 多国-香港-日本"""
+    parts = []
+    for x in proxies:
+        n = x[:-3] if x.endswith("-最快") else x
+        if n not in parts:
+            parts.append(n)
+    return "多国-" + "-".join(parts)
+
+
+def normalize_groups(rules):
+    """从规则里收集需要维护的多国组（自动去重 + 校验）"""
+    groups, seen = [], set()
+    for r in rules:
+        g = r.get("group")
+        if not g:
+            continue
+        name = (g.get("name") or "").strip()
+        proxies = [x for x in (g.get("proxies") or []) if x in REGIONS]
+        gtype = g.get("type") if g.get("type") in GROUP_TYPES else "url-test"
+        if not name or len(proxies) < 2 or "," in name:
+            continue
+        if name in REGIONS or name in OTHERS:
+            continue
+        if name in seen:
+            continue
+        seen.add(name)
+        groups.append({"name": name, "type": gtype, "proxies": proxies})
+    return groups
+
+
 def save_rules(rules):
     cfg = get_cfg()
     head, _ = split_rules_section(cfg)
+    # 先把多国组同步进 proxy-groups（无人引用的自动被回收）
+    groups = normalize_groups(rules)
+    head = strip_multi(head)
+    block = build_multi(groups)
+    if block:
+        head = head.rstrip("\n") + "\n" + block + "\n"
     body = "\nrules:\n" + build_block(rules) + "\n" + "\n".join(BASE_RULES) + "\n"
     new = head + body
     api("PUT", "/profiles/" + get_pid(), {"content": new})
@@ -238,7 +353,7 @@ def _via_connections(domain):
 
     def conns():
         try:
-            d = api("GET", "/connections", timeout=6, base=CLASH)
+            d = api("GET", "/connections", timeout=6, base=CLASH_BASE)
             return d.get("connections") or []
         except Exception:
             return []
@@ -295,6 +410,131 @@ def _fmt_rule(c):
     return "%s(%s)" % (r, p) if p else r
 
 
+# ---------------- 命中记录（上次路线 + 时间） ----------------
+# mihomo 的 /rules 只给 hitAt/hitCount，不告诉你走了哪个节点；
+# 实际出口只能从 /connections 的 chains 里读，而连接断开就没了，
+# 所以起一个轮询线程不断录一份。
+HITS = {}
+_HITS_LOCK = threading.Lock()
+_HITS_ON = {"v": False}
+
+
+def _load_hits():
+    try:
+        d = json.load(open(HITS_FILE, encoding="utf-8"))
+        if isinstance(d, dict):
+            HITS.update({k: v for k, v in d.items() if isinstance(v, dict)})
+    except Exception:
+        pass
+
+
+def _save_hits():
+    try:
+        with _HITS_LOCK:
+            data = json.dumps(HITS, ensure_ascii=False)
+        tmp = HITS_FILE + ".tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(data)
+        os.replace(tmp, HITS_FILE)
+    except Exception:
+        pass
+
+
+def _proxy_delay_map():
+    """节点名 -> (最近一次测速延迟 ms, 测速时间)"""
+    try:
+        pj = api("GET", "/proxies", timeout=10, base=CLASH_BASE).get("proxies") or {}
+    except Exception:
+        return {}
+    out = {}
+    for name, pr in pj.items():
+        h = pr.get("history") or []
+        if h:
+            last = h[-1]
+            out[name] = (last.get("delay"), last.get("time") or "")
+    return out
+
+
+def _scan_connections():
+    try:
+        d = api("GET", "/connections", timeout=8, base=CLASH_BASE)
+    except Exception:
+        return
+    changed = False
+    pending = []
+    for c in (d.get("connections") or []):
+        payload = (c.get("rulePayload") or "").strip()
+        chains = c.get("chains") or []
+        if not payload or not chains:
+            continue
+        with _HITS_LOCK:
+            old = HITS.get(payload) or {}
+            new = {"route": chains[0], "chain": " ← ".join(chains)}
+            if old.get("route") != new["route"] or old.get("chain") != new["chain"]:
+                HITS[payload] = new
+                pending.append(payload)
+                changed = True
+    if pending:
+        dm = _proxy_delay_map()
+        with _HITS_LOCK:
+            for payload in pending:
+                rec = HITS.get(payload)
+                if not rec:
+                    continue
+                dl, dt = dm.get(rec.get("route") or "", (None, ""))
+                rec["delay"], rec["delayAt"] = dl, dt
+    if changed:
+        _save_hits()
+
+
+def _hits_worker():
+    while True:
+        try:
+            _scan_connections()
+        except Exception:
+            pass
+        time.sleep(5)
+
+
+def _ensure_hits_worker():
+    if _HITS_ON["v"]:
+        return
+    _HITS_ON["v"] = True
+    if not HITS:
+        _load_hits()
+    threading.Thread(target=_hits_worker, daemon=True).start()
+
+
+def hits_snapshot():
+    """规则 payload -> {count, at, route, chain}"""
+    _ensure_hits_worker()
+    _scan_connections()
+    try:
+        rs = api("GET", "/rules", timeout=10, base=CLASH_BASE).get("rules") or []
+    except Exception:
+        rs = []
+    out = {}
+    with _HITS_LOCK:
+        for r in rs:
+            payload = (r.get("payload") or "").strip()
+            if not payload:
+                continue
+            ex = r.get("extra") or {}
+            hit = HITS.get(payload) or {}
+            at = ex.get("hitAt") or ""
+            if at[:4] in ("1970", "0001"):
+                at = ""
+            out[payload] = {
+                "count": int(ex.get("hitCount") or 0),
+                "at": at,
+                "route": hit.get("route") or "",
+                "chain": hit.get("chain") or "",
+                "delay": hit.get("delay"),
+                "delayAt": hit.get("delayAt") or "",
+            }
+    return out
+
+
 def probe_group(group, timeout_ms=5000, url=None):
     """测某个策略组的延迟。url 给定时测的是「访问这个网址」的耗时。"""
     target = url or PROBE_URL
@@ -302,7 +542,7 @@ def probe_group(group, timeout_ms=5000, url=None):
     path = "/proxies/%s/delay?%s" % (urllib.parse.quote(group), q)
     t0 = time.time()
     try:
-        d = api("GET", path, timeout=(timeout_ms / 1000.0) + 10, base=CLASH)
+        d = api("GET", path, timeout=(timeout_ms / 1000.0) + 10, base=CLASH_BASE)
         ms = d.get("delay")
         if ms is None or ms <= 0:
             return {"group": group, "ok": False, "ms": None,
@@ -356,7 +596,20 @@ class Handler(BaseHTTPRequestHandler):
             self._send(200, html, "text/html; charset=utf-8")
         elif p.path == "/api/rules":
             try:
-                self._send(200, {"rules": parse_rules(get_cfg())})
+                cfg = get_cfg()
+                multi = parse_multi(cfg)
+                byname = {g["name"]: g for g in multi}
+                rs = parse_rules(cfg)
+                for r in rs:
+                    g = byname.get(r["target"])
+                    if g:
+                        r["group"] = g
+                self._send(200, {"rules": rs, "multi": multi})
+            except Exception as e:
+                self._send(200, {"error": str(e)})
+        elif p.path == "/api/hits":
+            try:
+                self._send(200, {"hits": hits_snapshot()})
             except Exception as e:
                 self._send(200, {"error": str(e)})
         elif p.path == "/api/test":
@@ -452,7 +705,17 @@ class Handler(BaseHTTPRequestHandler):
                     continue
                 if not v or not g or "," in v or "," in g:
                     continue
-                clean.append({"type": t, "value": v, "target": g})
+                item = {"type": t, "value": v, "target": g}
+                grp = r.get("group")
+                if isinstance(grp, dict):
+                    nm = (grp.get("name") or "").strip()
+                    px = [x for x in (grp.get("proxies") or []) if x in REGIONS]
+                    gt = grp.get("type") if grp.get("type") in GROUP_TYPES else "url-test"
+                    # 只有至少两个国家才建组；组名不能和现有组撞
+                    if len(px) >= 2 and nm and "," not in nm and nm == g \
+                            and nm not in REGIONS and nm not in OTHERS:
+                        item["group"] = {"name": nm, "type": gt, "proxies": px}
+                clean.append(item)
             st = save_rules(clean)
             self._send(200, {"ok": True, "status": st, "count": len(clean)})
         except Exception as e:
@@ -476,6 +739,29 @@ margin-bottom:18px;flex-wrap:wrap}
 h1{font-size:20px;font-weight:600;margin-bottom:4px}
 .sub{color:#8b90a0;font-size:13px}
 .topbtns{display:flex;gap:10px;align-items:center;flex-shrink:0}
+
+.picker{position:relative}
+.pickbtn{width:100%;text-align:left;background:#0f1117;border:1px solid #2a2f3f;color:#e6e8ee;
+padding:9px 11px;border-radius:8px;font-size:13px;cursor:pointer}
+.pickbtn:hover{border-color:#3a4256}
+.pickbtn.many{border-color:#2f6b4f;color:#8ef0b8}
+.pickpanel{position:fixed;z-index:999;min-width:230px;max-height:460px;overflow:auto;
+background:#171a23;border:1px solid #2a2f3f;border-radius:10px;padding:6px;
+box-shadow:0 10px 30px rgba(0,0,0,.5)}
+.pickrow{display:flex;align-items:center;gap:8px;padding:7px 9px;border-radius:6px;font-size:13px;
+color:#c9cede;cursor:pointer;white-space:nowrap}
+.pickrow:hover{background:#1e2330}
+.pickrow input{accent-color:#3fbf7f;cursor:pointer}
+.pickrow i{margin-left:auto;background:#2f6b4f;color:#0f1117;border-radius:50%;padding:0 6px;
+font-style:normal;font-size:11px;font-weight:600}
+.pickrow.fbold{border-top:1px solid #242836;margin-top:4px;padding-top:9px;color:#8b90a0}
+.na{color:#4a5060}
+.ms2{font-variant-numeric:tabular-nums;font-size:12px}
+.ms2.good{color:#5fd39b}
+.ms2.mid{color:#e3c46a}
+.ms2.bad{color:#ef7c7c}
+.cnt2{color:#5a6070;font-size:11px;margin-left:4px}
+.gtag{display:inline-block;padding:2px 7px;border-radius:6px;background:#1b2a3a;color:#7fc4ff;font-size:11px}
 
 .card{background:#171a23;border:1px solid #242836;border-radius:12px;padding:18px;margin-bottom:16px}
 .card h2{font-size:14px;font-weight:600;color:#a7adbe;margin-bottom:14px;letter-spacing:.3px}
@@ -602,9 +888,9 @@ font-size:16px;line-height:1;cursor:pointer;flex-shrink:0}
         <label>域名</label>
         <input id="rval" placeholder="例如 abc.com（不要带 https:// 和路径）">
       </div>
-      <div class="f" style="width:170px">
-        <label>走哪个节点</label>
-        <select id="rtgt"></select>
+      <div class="f" style="width:240px">
+        <label>走哪个节点（可勾选多个，自动合并）</label>
+        <div id="rtgt" class="picker"></div>
       </div>
       <button id="addbtn">添加</button>
     </div>
@@ -625,10 +911,13 @@ font-size:16px;line-height:1;cursor:pointer;flex-shrink:0}
     <div class="tablewrap">
       <table>
         <thead><tr>
-          <th style="width:96px">匹配</th>
+          <th style="width:88px">匹配</th>
           <th>域名</th>
-          <th style="width:150px">目标</th>
-          <th style="width:170px"></th>
+          <th style="width:160px">目标</th>
+          <th style="width:140px">上次路线</th>
+          <th style="width:84px">延迟</th>
+          <th style="width:104px">上次时间</th>
+          <th style="width:164px"></th>
         </tr></thead>
         <tbody id="tbody"></tbody>
       </table>
@@ -685,6 +974,8 @@ font-size:16px;line-height:1;cursor:pointer;flex-shrink:0}
 const REGIONS = __REGIONS__;
 const OTHERS = __OTHERS__;
 let rules = [];
+const pickState = {sel: []};   // 添加表单的节点选择（顺序即优先级）
+let multiGroups = [];       // 现有聚合组（来自 /api/rules 的 multi）
 let savedSnap = '[]';      // 上次保存（或读取）时的规则快照
 let dirty = false;          // 派生值，由 syncDirty() 维护
 function syncDirty(){
@@ -696,17 +987,6 @@ let editIdx = -1;
 let filter = '';
 
 const $ = id => document.getElementById(id);
-
-function fillSelect(el, cur){
-  el.innerHTML = '';
-  const g1 = document.createElement('optgroup'); g1.label = '按国家/地区（自动选最快）';
-  REGIONS.forEach(o => g1.appendChild(new Option(o, o)));
-  el.appendChild(g1);
-  const g2 = document.createElement('optgroup'); g2.label = '其他';
-  OTHERS.forEach(o => g2.appendChild(new Option(o, o)));
-  el.appendChild(g2);
-  if(cur) el.value = cur;
-}
 
 function tagCls(t){
   if(t === 'DOMAIN-SUFFIX') return 't-suffix';
@@ -742,14 +1022,22 @@ function render(){
 
     let tgtCell;
     if(editIdx === i){
-      tgtCell = '<select class="edsel" data-i="' + i + '"></select>';
+      tgtCell = '<div class="picker pcell"></div>';
+    }else if(r.group){
+      const mem = r.group.proxies.map(shortName).join(' + ');
+      tgtCell = '<span class="tgt">' + esc(mem) + ' <span class="gtag">'
+              + (r.group.type === 'fallback' ? '兜底' : '自动最快') + '</span></span>';
     }else{
       tgtCell = '<span class="tgt">' + esc(r.target) + '</span>';
     }
 
+    tr.dataset.p = r.value;
     tr.innerHTML = '<td><span class="tag ' + tagCls(r.type) + '">' + tagName(r.type) + '</span></td>'
       + '<td>' + esc(r.value) + '</td>'
       + '<td>' + tgtCell + '</td>'
+      + '<td class="hitroute"></td>'
+      + '<td class="hitdelay"></td>'
+      + '<td class="hittime"></td>'
       + '<td><div class="acts">'
       +   '<button class="mini sp" data-a="speed">测速</button>'
       +   (editIdx === i
@@ -758,15 +1046,12 @@ function render(){
       +   '<button class="mini del" data-a="del">删除</button>'
       + '</div></td>';
 
-    const sel = tr.querySelector('.edsel');
-    if(sel){
-      fillSelect(sel, r.target);
-      sel.onchange = () => {
-        rules[i].target = sel.value;
-        dirty = true;
-        const sp = tr.querySelector('.tgt') || tr.children[2];
-        tr.children[2].innerHTML = '<span class="tgt">' + esc(sel.value) + '</span>';
-      };
+    const pcell = tr.querySelector('.pcell');
+    if(pcell){
+      const st = r.group
+        ? {sel: r.group.proxies.slice()}
+        : {sel: (REGIONS.indexOf(r.target) >= 0 ? [r.target] : [])};
+      makePicker(pcell, st, () => { applyPick(r, st); dirty = true; });
     }
     tr.querySelectorAll('button[data-a]').forEach(btn => {
       btn.onclick = () => {
@@ -776,7 +1061,7 @@ function render(){
         }else if(a === 'edit'){
           editIdx = i; render();
         }else if(a === 'ok'){
-          editIdx = -1; render();
+          editIdx = -1; dirty = true; render();
         }else if(a === 'del'){
           rules.splice(i, 1);
           editIdx = -1; dirty = true; render();
@@ -785,6 +1070,57 @@ function render(){
     });
     tb.appendChild(tr);
   });
+  paintHits();
+}
+
+/* ---------- 上次调用：路线 + 时间 ---------- */
+let hits = {};
+
+function paintHits(){
+  document.querySelectorAll('#tbody tr[data-p]').forEach(tr => {
+    const h = hits[tr.dataset.p] || null;
+    const rc = tr.querySelector('.hitroute');
+    const dc = tr.querySelector('.hitdelay');
+    const tc = tr.querySelector('.hittime');
+    if(!rc || !tc || !dc) return;
+    const dl = (h && typeof h.delay === 'number' && h.delay > 0) ? h.delay : null;
+    if(dl !== null){
+      const cls = dl < 200 ? 'good' : (dl < 400 ? 'mid' : 'bad');
+      dc.innerHTML = '<span class="ms2 ' + cls + '">' + dl + '</span>';
+      dc.title = h.delayAt ? ('测于 ' + new Date(h.delayAt).toLocaleString()) : '';
+    }else{
+      dc.innerHTML = '<span class="na">—</span>';
+      dc.title = '该节点没有测速记录';
+    }
+    if(h && h.route){
+      rc.innerHTML = esc(h.route);
+      rc.title = h.chain || h.route;
+    }else{
+      rc.innerHTML = '<span class="na">—</span>';
+      rc.title = '暂无记录（只有连接存活时才能取到出口）';
+    }
+    const dt = (h && h.at) ? new Date(h.at) : null;
+    if(dt && !isNaN(dt.getTime()) && dt.getFullYear() > 2000){
+      const d = dt;
+      const today = new Date();
+      const same = d.toDateString() === today.toDateString();
+      const hh = String(d.getHours()).padStart(2,'0');
+      const mm = String(d.getMinutes()).padStart(2,'0');
+      const s = (same ? '' : ((d.getMonth()+1) + '/' + d.getDate() + ' ')) + hh + ':' + mm;
+      tc.innerHTML = esc(s) + (h.count ? ' <span class="cnt2">×' + h.count + '</span>' : '');
+      tc.title = h.at;
+    }else{
+      tc.innerHTML = '<span class="na">—</span>';
+    }
+  });
+}
+
+async function loadHits(){
+  try{
+    const r = await fetch('/api/hits', {cache: 'no-store'});
+    const d = await r.json();
+    if(d && d.hits){ hits = d.hits; paintHits(); }
+  }catch(e){}
 }
 
 function showMsg(text, ok){
@@ -800,10 +1136,12 @@ async function load(){
     const d = await r.json();
     if(d.error){ showMsg(d.error, false); return; }
     rules = d.rules || [];
+    multiGroups = d.multi || [];
     savedSnap = JSON.stringify(rules);
     dirty = false;
     editIdx = -1;
     render();
+    loadHits();
   }catch(e){
     showMsg('读取失败：' + e.message, false);
   }
@@ -823,7 +1161,8 @@ function openSpeed(domain){
   $('mstat').textContent = '准备中…';
   const tb = $('mtbody');
   tb.innerHTML = '';
-  REGIONS.forEach((g, i) => {
+  const groups = REGIONS.slice();
+  groups.forEach((g, i) => {
     const tr = document.createElement('tr');
     tr.dataset.group = g;
     tr.innerHTML = '<td><span class="rank">' + (i+1) + '</span></td>'
@@ -857,7 +1196,7 @@ function startStream(domain){
         tds[3].innerHTML = '';
       }
     }
-    $('mstat').textContent = '已完成 ' + got + ' / ' + REGIONS.length;
+    $('mstat').textContent = '已完成 ' + got + ' / ' + groups.length;
   };
 
   es.addEventListener('done', () => {
@@ -909,6 +1248,132 @@ document.addEventListener('keydown', e => {
   if(e.key === 'Escape' && $('modal').classList.contains('show')) $('mclose').click();
 });
 
+/* ---------- 节点选择器：勾选多个国家，后台自动成组（界面上不出现组名） ---------- */
+function autoName(list){
+  return '多国-' + list.map(x => x.replace('-最快', '')).join('-');
+}
+function shortName(n){ return String(n).replace('-最快', ''); }
+
+/* 1 个 -> 直接指向该国家组；>=2 个 -> 后台建聚合组，规则指向它 */
+function applyPick(rule, st){
+  if(st.sel.length >= 2){
+    rule.target = autoName(st.sel);
+    // 多国组一律用 fallback：按勾选顺序优先，前面的不通自动切后面的（自动兜底）
+    rule.group = {name: rule.target, type: 'fallback', proxies: st.sel.slice()};
+  }else if(st.sel.length === 1){
+    rule.target = st.sel[0];
+    delete rule.group;
+  }
+}
+
+function makePicker(host, st, onChange){
+  host.innerHTML = '';
+  const btn = document.createElement('button');
+  btn.type = 'button';
+  btn.className = 'pickbtn';
+  const panel = document.createElement('div');
+  panel.className = 'pickpanel';
+  panel.style.display = 'none';
+  host.appendChild(btn);
+  host.appendChild(panel);
+
+  /* 面板只建一次，勾选时只改选中态，不重建 DOM ——
+     重建会把被点的元素摘掉，冒泡途中的事件就找不到 .picker 祖先，
+     全局「点外面收起」逻辑会误判成点在了外面，面板一闪就没。 */
+  const rows = [];
+  REGIONS.forEach(name => {
+    const row = document.createElement('label');
+    row.className = 'pickrow';
+    const cb = document.createElement('input');
+    cb.type = 'checkbox';
+    const sp = document.createElement('span');
+    sp.textContent = shortName(name);
+    const badge = document.createElement('i');
+    badge.style.display = 'none';
+    row.appendChild(cb);
+    row.appendChild(sp);
+    row.appendChild(badge);
+    cb.onchange = () => {
+      const k = st.sel.indexOf(name);
+      if(cb.checked && k < 0) st.sel.push(name);
+      else if(!cb.checked && k >= 0) st.sel.splice(k, 1);
+      sync();
+      if(onChange) onChange();
+    };
+    panel.appendChild(row);
+    rows.push({name: name, cb: cb, badge: badge});
+  });
+
+
+  /* 面板挂到 body 上并用 fixed 定位：表格容器是 overflow-y:auto，
+     面板留在容器里会被裁掉（实测 14 行只剩 0 行可见）。 */
+  function place(){
+    const r = btn.getBoundingClientRect();
+    const below = window.innerHeight - r.bottom - 10;
+    const above = r.top - 10;
+    panel.style.minWidth = Math.round(r.width) + 'px';
+    if(below >= 180 || below >= above){
+      panel.style.top = Math.round(r.bottom + 4) + 'px';
+      panel.style.bottom = 'auto';
+      panel.style.maxHeight = Math.max(120, Math.min(460, below)) + 'px';
+    }else{
+      panel.style.top = 'auto';
+      panel.style.bottom = Math.round(window.innerHeight - r.top + 4) + 'px';
+      panel.style.maxHeight = Math.max(120, Math.min(460, above)) + 'px';
+    }
+    const w = panel.offsetWidth || 230;
+    const left = Math.min(Math.max(8, r.left), Math.max(8, window.innerWidth - w - 8));
+    panel.style.left = Math.round(left) + 'px';
+  }
+
+  function openPanel(){
+    if(panel.parentNode !== document.body) document.body.appendChild(panel);
+    panel.style.display = 'block';
+    place();
+    sync();
+  }
+  function closePanel(){ panel.style.display = 'none'; }
+
+  function sync(){
+    btn.textContent = st.sel.length ? st.sel.map(shortName).join(' + ') : '选择节点…';
+    btn.classList.toggle('many', st.sel.length >= 2);
+    rows.forEach(r => {
+      const k = st.sel.indexOf(r.name);
+      r.cb.checked = k >= 0;
+      if(k >= 0){ r.badge.textContent = String(k + 1); r.badge.style.display = ''; }
+      else { r.badge.style.display = 'none'; }
+    });
+  }
+
+  // 面板内部任何点击都不冒泡到 document，避免被「点外面收起」误伤
+  panel.addEventListener('click', ev => ev.stopPropagation());
+  btn.addEventListener('click', ev => {
+    ev.stopPropagation();
+    const open = panel.style.display === 'block';
+    document.querySelectorAll('.pickpanel').forEach(x => { x.style.display = 'none'; });
+    if(!open) openPanel();
+  });
+
+  // 面板是 fixed 定位，页面/容器一滚就会错位，直接收起
+  ['scroll', 'resize'].forEach(t2 => window.addEventListener(t2, () => {
+    document.querySelectorAll('.pickpanel').forEach(x => { x.style.display = 'none'; });
+  }, true));
+
+  // 宿主被重建时（表格重渲染），把挂在 body 上的旧面板清掉
+  if(host.__panel && host.__panel.parentNode) host.__panel.parentNode.removeChild(host.__panel);
+  host.__panel = panel;
+
+  sync();
+  return {paint: sync};
+}
+
+/* 点面板外面收起：点在 .picker 或 .pickpanel 里都不收 */
+document.addEventListener('click', ev => {
+  const t2 = ev.target;
+  if(t2 && t2.closest && t2.closest('.picker, .pickpanel')) return;
+  document.querySelectorAll('.pickpanel').forEach(x => { x.style.display = 'none'; });
+});
+
 /* ---------- 添加 / 保存 / 重新读取 ---------- */
 $('addbtn').onclick = () => {
   const v = $('rval').value.trim()
@@ -920,7 +1385,10 @@ $('addbtn').onclick = () => {
   if(rules.some(r => r.value.toLowerCase() === v.toLowerCase())){
     showMsg('该域名已存在', false); return;
   }
-  rules.push({type: $('rtype').value, value: v, target: $('rtgt').value});
+  if(!pickState.sel.length){ showMsg('请先选择至少一个节点', false); return; }
+  const nr = {type: $('rtype').value, value: v};
+  applyPick(nr, pickState);
+  rules.push(nr);
   $('rval').value = '';
   dirty = true;
   render();
@@ -996,7 +1464,8 @@ $('speedbtn').onclick = () => {
 };
 $('speedurl').addEventListener('keydown', e => { if(e.key === 'Enter') $('speedbtn').click(); });
 
-fillSelect($('rtgt'), null);
+makePicker($('rtgt'), pickState, null);
+setInterval(loadHits, 30000);
 load();
 
 let guardOn = true;

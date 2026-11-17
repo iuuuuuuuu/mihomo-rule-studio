@@ -2,6 +2,8 @@
 mxd-data/
 rule-ui-data/
 profile_id.txt
+hits_cache.json
+hits_cache.json.tmp
 
 # 本地配置
 .env

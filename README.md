@@ -3,7 +3,7 @@
 一套「mihomo 内核 + 网页面板 + 分流规则配置台」的开源组合，目标是让**分流规则变成可以在网页里改的东西**，而不是每次手动编辑 YAML。
 
 - **面板**：基于官方镜像 `ghcr.io/metacubex/metacubexd-server`，内核与 UI 同容器，导入订阅 → 点激活即可用
-- **配置台（本项目自研）**：`http://<host>:8081`，直接读写 mihomo profile 里标注好的「自定义分流」区块，支持加/改/删规则、按域名测试命中哪条规则、按地区批量测速
+- **配置台（本项目自研）**：`http://<host>:8081`，直接读写 mihomo profile 里标注好的「自定义分流」区块，支持加/改/删规则、一个域名勾多个国家自动合成兜底组、按域名测试命中哪条规则、按地区批量测速，并显示每条规则上次走的出口节点/延迟/时间
 - **规则模板**：`config/template.yaml`，内置「付费优先 + 按国家自动选最快 + 规则集按应用分流」的分组结构，规则集远程引用 [blackmatrix7/ios_rule_script](https://github.com/blackmatrix7/ios_rule_script)
 
 ## 快速开始
