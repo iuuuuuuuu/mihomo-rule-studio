@@ -12,12 +12,13 @@ StartLimitBurst=0
 Type=simple
 User=root
 WorkingDirectory=/opt/rule-ui
+# 非敏感配置写在这里；密钥等敏感项放 EnvironmentFile（- 表示文件可缺省）
 Environment=PANEL_BASE=http://127.0.0.1:8080
 Environment=CLASH_BASE=http://127.0.0.1:9090
-# 必填：与 mihomo 面板的密钥保持一致
-Environment=PANEL_TOKEN=change-me
 Environment=PORT=8081
 Environment=RULE_UI_STATE=/opt/rule-ui/profile_id.txt
+Environment=RULE_UI_HITS=/opt/rule-ui/hits_cache.json
+EnvironmentFile=-/opt/rule-ui/rule-ui.env
 ExecStart=/usr/bin/python3 /opt/rule-ui/server.py
 
 Restart=always
