@@ -1050,7 +1050,7 @@ function render(){
     if(pcell){
       const st = r.group
         ? {sel: r.group.proxies.slice()}
-        : {sel: (REGIONS.indexOf(r.target) >= 0 ? [r.target] : [])};
+        : {sel: (REGIONS.indexOf(r.target) >= 0 ? [r.target] : r.target === 'DIRECT' ? ['DIRECT'] : [])};
       makePicker(pcell, st, () => { applyPick(r, st); dirty = true; });
     }
     tr.querySelectorAll('button[data-a]').forEach(btn => {
@@ -1256,6 +1256,11 @@ function shortName(n){ return String(n).replace('-最快', ''); }
 
 /* 1 个 -> 直接指向该国家组；>=2 个 -> 后台建聚合组，规则指向它 */
 function applyPick(rule, st){
+  if(st.sel.includes('DIRECT')){
+    rule.target = 'DIRECT';
+    delete rule.group;
+    return;
+  }
   if(st.sel.length >= 2){
     rule.target = autoName(st.sel);
     // 多国组一律用 fallback：按勾选顺序优先，前面的不通自动切后面的（自动兜底）
@@ -1294,6 +1299,9 @@ function makePicker(host, st, onChange){
     row.appendChild(sp);
     row.appendChild(badge);
     cb.onchange = () => {
+      if(cb.checked && st.sel.includes('DIRECT')){
+        st.sel = st.sel.filter(x => x !== 'DIRECT');
+      }
       const k = st.sel.indexOf(name);
       if(cb.checked && k < 0) st.sel.push(name);
       else if(!cb.checked && k >= 0) st.sel.splice(k, 1);
@@ -1303,6 +1311,21 @@ function makePicker(host, st, onChange){
     panel.appendChild(row);
     rows.push({name: name, cb: cb, badge: badge});
   });
+
+  const direct = document.createElement('label');
+  direct.className = 'pickrow';
+  const directCb = document.createElement('input');
+  directCb.type = 'checkbox';
+  const directLabel = document.createElement('span');
+  directLabel.textContent = '直连（DIRECT）';
+  direct.appendChild(directCb);
+  direct.appendChild(directLabel);
+  directCb.onchange = () => {
+    st.sel = directCb.checked ? ['DIRECT'] : [];
+    sync();
+    if(onChange) onChange();
+  };
+  panel.appendChild(direct);
 
 
   /* 面板挂到 body 上并用 fixed 定位：表格容器是 overflow-y:auto，
@@ -1337,6 +1360,7 @@ function makePicker(host, st, onChange){
   function sync(){
     btn.textContent = st.sel.length ? st.sel.map(shortName).join(' + ') : '选择节点…';
     btn.classList.toggle('many', st.sel.length >= 2);
+    directCb.checked = st.sel.includes('DIRECT');
     rows.forEach(r => {
       const k = st.sel.indexOf(r.name);
       r.cb.checked = k >= 0;
